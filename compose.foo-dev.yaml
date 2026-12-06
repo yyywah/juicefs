@@ -1,0 +1,68 @@
+name: juicefs-foo-dev
+
+services:
+  pd:
+    image: pingcap/pd:v8.5.7
+    command:
+      - --name=pd
+      - --data-dir=/data/pd
+      - --config=/pd.toml
+      - --client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://127.0.0.1:2379
+      - --peer-urls=http://127.0.0.1:2380
+      - --initial-cluster=pd=http://127.0.0.1:2380
+      - --advertise-peer-urls=http://127.0.0.1:2380
+    configs:
+      - source: pd-config
+        target: /pd.toml
+    ports:
+      - "127.0.0.1:2379:2379"
+      - "127.0.0.1:20160:20160"
+    volumes:
+      - pd-data:/data
+
+  tikv:
+    image: pingcap/tikv:v8.5.7
+    # Share PD's loopback so its advertised endpoints also work from the host.
+    network_mode: "service:pd"
+    depends_on:
+      - pd
+    command:
+      - --pd-endpoints=127.0.0.1:2379
+      - --addr=0.0.0.0:20160
+      - --advertise-addr=127.0.0.1:20160
+      - --data-dir=/data/tikv
+    restart: on-failure
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    volumes:
+      - tikv-data:/data
+
+  minio:
+    build:
+      context: .github/scripts/command
+      dockerfile: Dockerfile.minio-old
+      args:
+        MINIO_VERSION: RELEASE.2025-09-07T16-13-09Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+
+configs:
+  pd-config:
+    content: |
+      [replication]
+      max-replicas = 1
+
+volumes:
+  pd-data:
+  tikv-data:
+  minio-data:
