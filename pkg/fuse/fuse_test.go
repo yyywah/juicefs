@@ -22,7 +22,6 @@ package fuse
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"log"
 	"os"
@@ -35,6 +34,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/hanwen/go-fuse/v2/posixtest"
 	"github.com/juicedata/juicefs/pkg/chunk"
 	"github.com/juicedata/juicefs/pkg/meta"
@@ -141,26 +141,13 @@ func umount(mp string, force bool) {
 	}
 }
 
-func waitMountpoint(mp string) chan error {
-	ch := make(chan error, 1)
-	for i := 0; i < 20; i++ {
-		time.Sleep(time.Millisecond * 500)
-		st, err := os.Stat(mp)
-		if err == nil {
-			if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Ino == 1 {
-				ch <- nil
-				return ch
-			}
-		}
-	}
-	ch <- errors.New("not ready in 10 seconds")
-	return ch
-}
+var testMountReady = make(chan error, 1)
 
-func setUp(metaUrl, mp string) error {
-	format(metaUrl)
-	go mount(metaUrl, mp)
-	return <-waitMountpoint(mp)
+func (fs *fileSystem) Init(server *fuse.Server) {
+	fs.RawFileSystem.Init(server)
+	// WaitMount disables FUSE POLL to avoid an in-process epoll deadlock.
+	// It needs the serve loop, which only starts after Init returns.
+	go func() { testMountReady <- server.WaitMount() }()
 }
 
 func cleanup(mp string) {
@@ -282,11 +269,17 @@ func TestFUSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = setUp(metaUrl, mp)
-	if err != nil {
-		t.Fatalf("setup: %s", err)
-	}
+	format(metaUrl)
+	go mount(metaUrl, mp)
 	defer umount(mp, true)
+	select {
+	case err := <-testMountReady:
+		if err != nil {
+			t.Fatalf("wait for mount: %s", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("mount not ready in 10 seconds")
+	}
 
 	t.Run("StatFS", func(t *testing.T) {
 		StatFS(t, mp)
